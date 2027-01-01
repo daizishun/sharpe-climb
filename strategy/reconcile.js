@@ -8,10 +8,10 @@ const { exp, log, max, min, sign, sqrt, tanh, trunc } = Math;
 const N = SYMBOLS.length;
 const GRID = 1e6;
 const WINDOW = 504;
-const HORIZON = 13;
-const WHOLE = 135;
-const TRACKING = 102;
-const FACTOR = 0.65;
+const HORIZON = 11.5;
+const WHOLE = 142;
+const TRACKING = 92;
+const FACTOR = 0.85;
 const IMPACT = 95;
 const HEDGE = 0.09;
 const RATE = 0.00157;
@@ -24,6 +24,9 @@ const EARLY_RATE = 0.142;
 const ADVANCE = 3;
 const REPAY = 336; // two weeks in hours
 const STEP = 0.35;
+const DEPTH_WIN = 240;
+const DEPTH_W = 0.068;
+const DEPTH_SCALE = 0.16;
 const vector = () => new Float64Array(N);
 
 const BASE = [0.00596, 0.01339, 0.00652, 0.01294, 0.01182, 0.00695, 0.00608, 0.01056].map((s) => s * s);
@@ -33,6 +36,30 @@ const PRECISION = LOADING.reduce((sum, b, i) => sum + b * b / NOISE[i], 0);
 const UPDATE = 1 - exp(-1 / 11);
 const clip = (x, width) => max(-width, min(width, x));
 const surprise = (x) => clip(0.5 * log(0.05 + x), 1.6);
+
+// Causal 240h rolling + expanding relative depth level, cross-sectionally demeaned.
+function createDepthLevel() {
+  const ring = new Float64Array(DEPTH_WIN * N);
+  const winSum = vector(), expSum = vector(), raw = vector(), level = vector();
+  let count = 0;
+  function update(bars) {
+    const slot = count % DEPTH_WIN, wLen = count < DEPTH_WIN ? count + 1 : DEPTH_WIN;
+    let avg = 0;
+    for (let i = 0; i < N; i++) {
+      const lc = log(bars[SYMBOLS[i]].c_depth[0]);
+      const idx = slot * N + i;
+      if (count >= DEPTH_WIN) winSum[i] -= ring[idx];
+      ring[idx] = lc;
+      winSum[i] += lc;
+      expSum[i] += lc;
+      raw[i] = lc - 0.5 * (winSum[i] / wLen + expSum[i] / (count + 1));
+      avg += raw[i] / N;
+    }
+    for (let i = 0; i < N; i++) level[i] = clip((raw[i] - avg) / DEPTH_SCALE, 3);
+    count++;
+  }
+  return { update, level };
+}
 
 // Measure the opening gap and two estimates of the intrabar variance
 // against slow, clipped levels. A carried bar gives no new surprise.
@@ -60,7 +87,8 @@ function createReadings() {
   const variance = LOADING.map((b, i) => 0.000045 * b * b + NOISE[i]);
   let scale = 0.000045 + 1 / PRECISION, elapsed = 0;
   const cross = LOADING.map((b) => scale * b);
-  const reading = { signal: createSignal(LOADING, NOISE), market: 0, beta: vector(), pulse: vector() };
+  const depth = createDepthLevel();
+  const reading = { signal: createSignal(LOADING, NOISE), depth: depth.level, market: 0, beta: vector(), pulse: vector() };
   function observe(hour) {
     let level = 0, total = 0;
     for (let i = 0; i < N; i++) {
@@ -73,6 +101,7 @@ function createReadings() {
       lastClose[i] = bar.c;
     }
     reading.signal.observe(hour.bars);
+    depth.update(hour.bars);
     const market = level / PRECISION, rate = elapsed ? 1 / min(168, elapsed + 72) : 0;
     reading.market += 0.025 * (clip(market, 0.012) - reading.market);
     scale += rate * (market * market - scale);
@@ -138,7 +167,7 @@ function continuation(i, { book, held, previous, flow }, own, hours, unwind) {
 // Measure signal strength in units of own risk. Pooling across names
 // and over five days keeps one volatile hour from setting risk appetite.
 function forecast({ reading, a, sigma, gap, pred, noise, factor }, tide, filtered, currents) {
-  const { signal, pulse } = reading;
+  const { signal, pulse, depth } = reading;
   let energy = 0;
   for (let i = 0; i < N; i++) {
     sigma[i] = sqrt(0.55 * tide.own[i] + 0.45 * filtered.own[i]);
@@ -151,13 +180,15 @@ function forecast({ reading, a, sigma, gap, pred, noise, factor }, tide, filtere
     noise[i] = 1.32 * pred.varP[i] + 0.15 * systematic;
     const arithmetic = pred.mu[i] + 0.5 * (noise[i] + systematic);
     a[i] += 0.33 * (arithmetic - a[i]) + 0.04 * tide.betas[i] * reading.market;
+    // Add causal depth-level alpha after the 0.33 blend so it is not diluted.
+    a[i] += DEPTH_W * depth[i] * sigma[i];
     energy += (a[i] / sigma[i]) ** 2 / N;
   }
   return clip((sqrt(energy) - 0.12) / 0.047, 2.5);
 }
 
-// A wider candle than usual temporarily increases the variance and
-// stretches the period over which the symbol has to earn back its fee.
+// Charge full entry cost from flat on hour 0, tighten the linear trade
+// horizon, and stop discounting trade thresholds during volatility shocks.
 function prepare(problem, tide, filtered, currents, costs, hours) {
   const { held, trade, a, sigma, reading } = problem;
   const horizon = max(1, min(hours === 0 ? 0.75 * HORIZON : HORIZON, WINDOW - hours));
@@ -169,7 +200,7 @@ function prepare(problem, tide, filtered, currents, costs, hours) {
     const unwind = max(0.2, min(2, 1 + 0.58 * support));
     const ratio = clip(log(costs[i] / sigma[i]) - 0.4, 1);
     const shock = 0.12 * reading.signal.pulse[i] + 0.25 * reading.pulse[i];
-    trade[i] = costs[i] / horizon * exp(-0.38 * ratio - shock);
+    trade[i] = (costs[i] / horizon) * exp(-0.38 * ratio + 0.15 * max(0, shock));
     a[i] *= exp(-0.04 * ratio);
     a[i] += trade[i] * continuation(i, problem, tide.own[i], hours, unwind);
     addRisk(i, tide, filtered, problem, aversion);
@@ -222,9 +253,8 @@ export function createReconciliation() {
     problem.pred = pred;
     problem.factor = 0.92 * pred.mktP;
     for (let i = 0; i < N; i++) book[i] = reference[SYMBOLS[i]] || 0;
-    // The initial no-trade centre is a prior, partway from flat to the
-    // reference. Only subsequent centres are positions previously chosen.
-    if (hours === 0) for (let i = 0; i < N; i++) held[i] = 0.4 * book[i];
+    // Scored hour 0 trades from flat (0); do not pretend 40% is already held.
+    if (hours === 0) held.fill(0);
     // Smooth the premium for high market risk and for low reference
     // exposure. Both make extra risk harder to justify.
     const load = clip(log(1e-7 + tide.market / 0.00005), 1);
