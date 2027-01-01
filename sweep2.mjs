@@ -223,22 +223,18 @@ function evalRefineStyle(cfg) {
       const reserve = RES_BASE + RES_DYN * exp(-(rt + 1) / RES_DECAY);
       const room = min(CAP, max(0, (rt + 1) * PACE + reserve - rUsed));
       const share = min(1, room / max(dist, 1e-10));
-      const out = {};
+      const out = new Array(M);
       for (let i = 0; i < M; i++) {
         const units = trunc((h[i] + share * d[i]) * GRID);
         const wi = units / GRID;
         prevW[i] = wi;
         rUsed += abs(wi - h[i]);
-        if (units !== 0) out[SYMBOLS[i]] = wi;
+        out[i] = units;
       }
       rt++;
       candAns[t] = out;
     }
-    const books = booksOf(mkt, candAns);
-    if (p === 0 && !Number.isFinite(books[0]?.[0])) {
-      throw new Error('Bad book[0]: ' + JSON.stringify({ head0: headAns[0], cand0: candAns[0], len: candAns.length, book0: books[0] }));
-    }
-    candBooks.push(books);
+    candBooks.push(booksOf(mkt, candAns));
   }
 
   const j = judgePaths(markets, headBooks, candBooks, { maxMove: 0.10 });
