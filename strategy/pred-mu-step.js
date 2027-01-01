@@ -8,7 +8,7 @@ const MEGA = [0, 2, 5, 6], MEME = [1, 3, 4, 7];
 
 const PRED_WHOLE = 185, PRED_HORIZON = 10.5, PRED_FACTOR = 0.72, PRED_IMPACT = 140;
 const PRED_CONT_W = 0.30, PRED_UNWIND_W = 0.25, PRED_W_ENS = 0.50, PRED_P_VOL = -0.40;
-const PRED_CONST_P = 0.00020, PRED_CONF_GATE = 1.5, PRED_SNR_TILT = 0.30;
+const PRED_CONST_P = 0.00020, CONF_GATE = 1.5, PRED_SNR_TILT = 0.30;
 const PRED_AIM = 0.094, PRED_PER_HOUR = 0.112, PRED_EARLY_RATE = 0.135;
 const PRED_ADVANCE = 3.0, PRED_REPAY = 300, PRED_STEP = 0.50, PRED_PACE_K = 1.8, PRED_HIST = 80;
 const ALPHA_HEAD = 0.20;
@@ -130,7 +130,7 @@ export function createPredMuStep() {
     const reserve = max(0, min(room, 2 * available));
     const premium = 1 + 1.3 * exp(-reserve / 0.95);
     const pace = (PRED_HIST * PRED_AIM + pSpent) / (PRED_HIST + pHours);
-    const baseP = PRED_CONST_P * exp(max(-2.5, min(3.5, PRED_PACE_K * (pace / PRED_AIM - 1)))) * premium * exp(-CONF_GATE * min(2.5, conflict));
+    const baseP = PRED_CONST_P * exp(max(-2.5, min(3.5, PRED_PACE_K * (pace / AIM_SAFE(pace) - 1)))) * premium * exp(-CONF_GATE * min(2.5, conflict));
     for (let i = 0; i < M; i++) {
       const totSd = sqrt(pNoise[i] + mktVar * pred.beta[i] * pred.beta[i]);
       pPriceVec[i] = baseP * max(0.2, min(5, pow(totSd / 0.0085, PRED_P_VOL)));
@@ -150,3 +150,4 @@ export function createPredMuStep() {
   }
   return { step };
 }
+function AIM_SAFE() { return PRED_AIM; }
