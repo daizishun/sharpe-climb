@@ -9,7 +9,7 @@ import { createFeatState } from './strategy/feat-state.js';
 import { cheapest, distance, grossOf, settle } from './strategy/descent.js';
 import { FEE_BPS, REFERENCE_TRADE_USDC, SLIPPAGE_BPS, SYMBOLS } from './strategy/universe.js';
 
-const { exp, log, max, min, sign, sqrt, tanh, trunc } = Math;
+const { exp, max, min, sqrt, tanh, trunc } = Math;
 const N = SYMBOLS.length;
 const GRID = 1e6;
 const root = import.meta.dirname;
@@ -24,7 +24,6 @@ function estimateCost(symbol, bar) {
   return (fee + SLIPPAGE_BPS) / 10000 + impact;
 }
 
-// 1. Pre-record head decisions and upstream readings for all 32 markets
 const t0 = Date.now();
 const headBooks = [];
 const traces = [];
@@ -63,11 +62,7 @@ for (let p = 0; p < markets.length; p++) {
           beta: Float64Array.from(pred.beta),
           pairLink: pred.pairLink,
           tideOwn: Float64Array.from(tide.own),
-          tideMkt: tide.market,
-          tideBeta: Float64Array.from(tide.betas),
           ownOwn: Float64Array.from(own.own),
-          ownMkt: own.market,
-          ownBeta: Float64Array.from(own.beta),
         });
       } else {
         pathTrace.push(null);
@@ -81,7 +76,6 @@ for (let p = 0; p < markets.length; p++) {
 }
 const recSec = ((Date.now() - t0) / 1000).toFixed(1);
 
-// 2. Evaluate a candidate pred-step config on all 32 markets
 function evalConfig(cfg) {
   const {
     name,
@@ -110,7 +104,8 @@ function evalConfig(cfg) {
   for (let p = 0; p < markets.length; p++) {
     const mkt = markets[p];
     const { answers: headAns, pathTrace } = traces[p];
-    const candAns = new Array(pathTrace.length);
+    const offset = pathTrace.length - headAns.length;
+    const candAns = new Array(headAns.length);
 
     const held = new Float64Array(N);
     const book = new Float64Array(N);
@@ -125,77 +120,70 @@ function evalConfig(cfg) {
     let hours = 0, spent = 0;
     for (let t = 0; t < pathTrace.length; t++) {
       const tr = pathTrace[t];
-      if (!tr) {
-        candAns[t] = headAns[t];
-        continue;
-      }
-      book.set(tr.book);
-      if (hours === 0) {
-        for (let i = 0; i < N; i++) held[i] = INIT_HELD * book[i];
-      }
-
-      const mktVar = FACTOR * tr.mktP;
-      const horizon = max(1, min(hours === 0 ? 0.8 * HORIZON : HORIZON, 504 - hours));
-
-      for (let i = 0; i < N; i++) {
-        const b2 = tr.beta[i] * tr.beta[i];
-        const sys = mktVar * b2;
-        noise[i] = VAR_MULT * tr.varP[i] + 0.15 * sys;
-        const arith = MU_SCALE * tr.mu[i] + 0.5 * (noise[i] + sys);
-        const ownV = 0.5 * (tr.tideOwn[i] + tr.ownOwn[i]);
-        const sig = sqrt(max(1e-10, noise[i]));
-
-        // trade cost
-        trade[i] = tr.costs[i] / horizon;
-
-        // continuation
-        const change = hours === 0 ? 0 : book[i] - prevBook[i];
-        flow[i] = 0.8 * flow[i] + change;
-        prevBook[i] = book[i];
-        const sc = max(0.01, min(0.1, 0.0002 / sqrt(max(1e-10, ownV))));
-        const ahead = book[i] - 0.9 * held[i] + 2.2 * flow[i];
-        const cont = CONT_W * tanh(ahead / (0.75 * sc)) - UNWIND_W * tanh(held[i] / sc);
-
-        a[i] = arith + trade[i] * cont;
-      }
-
-      const pairCov = PAIR_W * tr.pairLink * sqrt(noise[2] * noise[5]);
-      for (let i = 0; i < N; i++) {
-        const row = i * N;
-        for (let j = 0; j < N; j++) {
-          const spec = i === j ? noise[i] : ((i === 2 && j === 5) || (i === 5 && j === 2) ? pairCov : 0);
-          const shared = mktVar * tr.beta[i] * tr.beta[j];
-          const pull = TRACKING * ((i === j ? noise[i] : 0) + HEDGE * shared);
-          const imp = i === j ? IMPACT * noise[i] : 0;
-          Q[row + j] = WHOLE * (spec + shared) + pull + imp;
-          a[i] += pull * book[j] + imp * held[j];
+      let out = null;
+      if (tr) {
+        book.set(tr.book);
+        if (hours === 0) {
+          for (let i = 0; i < N; i++) held[i] = INIT_HELD * book[i];
         }
-      }
+        const mktVar = FACTOR * tr.mktP;
+        const horizon = max(1, min(hours === 0 ? 0.8 * HORIZON : HORIZON, 504 - hours));
 
-      const n = hours + 1;
-      const room = EARLY_RATE * hours + 1.5 - spent;
-      const credit = ADVANCE * max(0, 1 - (n / REPAY) ** 3);
-      const available = PER_HOUR * n + credit - spent;
-      const limit = min(STEP, max(0, min(available, room + EARLY_RATE)));
-      const reserve = max(0, min(room, 2 * available));
-      const premium = 1 + 1.3 * exp(-reserve / 0.8);
-      const pace = (60 * AIM + spent) / (60 + hours);
-      const price = RATE * AIM * exp(max(-2, min(3, 1.5 * (pace / AIM - 1)))) * premium;
+        for (let i = 0; i < N; i++) {
+          const b2 = tr.beta[i] * tr.beta[i];
+          const sys = mktVar * b2;
+          noise[i] = VAR_MULT * tr.varP[i] + 0.15 * sys;
+          const arith = MU_SCALE * tr.mu[i] + 0.5 * (noise[i] + sys);
+          const ownV = 0.5 * (tr.tideOwn[i] + tr.ownOwn[i]);
+          trade[i] = tr.costs[i] / horizon;
 
-      const w = held.slice();
-      cheapest(w, (more) => settle(w, problem, price + more), (x) => distance(x, book) <= limit);
-      const target = grossOf(w) <= 1 ? w : book;
-      const far = distance(target, book), use = min(limit, far);
-      const share = far > 0 ? use / far : 0;
-      const out = {};
-      for (let i = 0; i < N; i++) {
-        held[i] = book[i] + share * (target[i] - book[i]);
-        const v = trunc(held[i] * GRID);
-        if (v) out[SYMBOLS[i]] = v / GRID;
+          const change = hours === 0 ? 0 : book[i] - prevBook[i];
+          flow[i] = 0.8 * flow[i] + change;
+          prevBook[i] = book[i];
+          const sc = max(0.01, min(0.1, 0.0002 / sqrt(max(1e-10, ownV))));
+          const ahead = book[i] - 0.9 * held[i] + 2.2 * flow[i];
+          const cont = CONT_W * tanh(ahead / (0.75 * sc)) - UNWIND_W * tanh(held[i] / sc);
+          a[i] = arith + trade[i] * cont;
+        }
+
+        const pairCov = PAIR_W * tr.pairLink * sqrt(noise[2] * noise[5]);
+        for (let i = 0; i < N; i++) {
+          const row = i * N;
+          for (let j = 0; j < N; j++) {
+            const spec = i === j ? noise[i] : ((i === 2 && j === 5) || (i === 5 && j === 2) ? pairCov : 0);
+            const shared = mktVar * tr.beta[i] * tr.beta[j];
+            const pull = TRACKING * ((i === j ? noise[i] : 0) + HEDGE * shared);
+            const imp = i === j ? IMPACT * noise[i] : 0;
+            Q[row + j] = WHOLE * (spec + shared) + pull + imp;
+            a[i] += pull * book[j] + imp * held[j];
+          }
+        }
+
+        const n = hours + 1;
+        const room = EARLY_RATE * hours + 1.5 - spent;
+        const credit = ADVANCE * max(0, 1 - (n / REPAY) ** 3);
+        const available = PER_HOUR * n + credit - spent;
+        const limit = min(STEP, max(0, min(available, room + EARLY_RATE)));
+        const reserve = max(0, min(room, 2 * available));
+        const premium = 1 + 1.3 * exp(-reserve / 0.8);
+        const pace = (60 * AIM + spent) / (60 + hours);
+        const price = RATE * AIM * exp(max(-2, min(3, 1.5 * (pace / AIM - 1)))) * premium;
+
+        const w = held.slice();
+        cheapest(w, (more) => settle(w, problem, price + more), (x) => distance(x, book) <= limit);
+        const target = grossOf(w) <= 1 ? w : book;
+        const far = distance(target, book), use = min(limit, far);
+        const share = far > 0 ? use / far : 0;
+        out = {};
+        for (let i = 0; i < N; i++) {
+          held[i] = book[i] + share * (target[i] - book[i]);
+          const v = trunc(held[i] * GRID);
+          if (v) out[SYMBOLS[i]] = v / GRID;
+        }
+        spent += use;
+        hours++;
       }
-      spent += use;
-      hours++;
-      candAns[t] = out;
+      if (t >= offset) candAns[t - offset] = out ?? headAns[t - offset];
     }
     candBooks.push(booksOf(mkt, candAns));
   }
