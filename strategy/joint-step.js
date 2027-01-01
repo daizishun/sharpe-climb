@@ -215,6 +215,9 @@ export function createJointStep() {
       held = next;
       base = move();
     }
-    return reconcile.decide(tide, own, currents, costs, refine(pred, base, tide, own, costs), pred);
+    const refOut = refine(pred, base, tide, own, costs);
+    const finalOut = reconcile.decide(tide, own, currents, costs, refOut, pred);
+    if (globalThis.__captureHook) globalThis.__captureHook({ hour, tide, own, currents, costs, refOut, finalOut, pred });
+    return finalOut;
   };
 }
