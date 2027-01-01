@@ -263,7 +263,8 @@ function evalConfig(cfg) {
       cheapestExact(wNext, (more) => settleVec(wNext, pProblem, pPriceVec, more, W_CAP), (x) => distance(x, pBook) <= limit);
       const target = grossOf(wNext) <= 1 ? wNext : pBook;
       const far = distance(target, pBook), use = min(limit, far), share = far > 0 ? use / far : 0;
-      const out = new Array(N);
+      const wTmp = new Float64Array(N);
+      let gTmp = 0;
       for (let i = 0; i < N; i++) {
         let wi = pBook[i] + share * (target[i] - pBook[i]);
         if (D_CAP < 1.0) {
@@ -271,8 +272,14 @@ function evalConfig(cfg) {
           if (dv > D_CAP) wi = pBook[i] + D_CAP;
           else if (dv < -D_CAP) wi = pBook[i] - D_CAP;
         }
-        pHeld[i] = wi;
-        const wOut = ALPHA < 1.0 ? pBook[i] + ALPHA * (wi - pBook[i]) : wi;
+        wTmp[i] = wi;
+        gTmp += abs(wi);
+      }
+      const scG = gTmp > 1 ? 1 / gTmp : 1;
+      const out = new Array(N);
+      for (let i = 0; i < N; i++) {
+        pHeld[i] = wTmp[i] * scG;
+        const wOut = ALPHA < 1.0 ? pBook[i] + ALPHA * (pHeld[i] - pBook[i]) : pHeld[i];
         out[i] = trunc(wOut * GRID);
       }
       spent += use; hours++;
@@ -303,7 +310,6 @@ function evalConfig(cfg) {
   };
 }
 
-// 8-way ablation (calibrated to move ~0.094-0.095)
 const ablation = [
   { name: '000_base_8129a12', freePace: false, symSnr: false, costImp: false, CONST_P: 0.000195 },
   { name: '100_FreePace',     freePace: true,  symSnr: false, costImp: false, CONST_P: 0.000195 },
@@ -315,7 +321,6 @@ const ablation = [
   { name: '111_full_67f140c', freePace: true,  symSnr: true,  costImp: true,  CONST_P: 0.000168 },
 ];
 
-// Alpha interpolation & capping on top of 67f140c
 const structural = [
   { name: 'ALPHA_0.96', ALPHA: 0.96 },
   { name: 'ALPHA_0.94', ALPHA: 0.94 },
