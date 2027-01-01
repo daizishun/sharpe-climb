@@ -1,25 +1,26 @@
 import { createCurrents } from './currents.js';
 import { createReconciliation } from './reconcile.js';
+import { createPostReconcile } from './post-reconcile.js';
 import { settle } from './descent.js';
 import { createFeatState } from './feat-state.js';
 import { SYMBOLS } from './universe.js';
 
-const { abs, exp, log, max, min, pow, sqrt, trunc, LN2 } = Math;
+const { abs, exp, max, min, pow, sqrt, trunc } = Math;
 const M = SYMBOLS.length;
 const GRID = 1000000;
-const TIDE = 0.31;
-const OWN = 0.32;
+const TIDE = 0.32;
+const OWN = 0.3;
 const OWN_NEXT = 0.28;
 const CURRENTS = 0.17;
 const TRUST = 0.17;
-const AVERSION = 220;
-const DEPARTURE = 50;
+const AVERSION = 190;
+const DEPARTURE = 40;
 const SHARED = 0.27;
-const HOLD = 15;
-const AWAY = 0.0001063;
-const PACE = 0.118;
-const PACE_HOURS = 48;
-const LEAN = 1;
+const HOLD = 15.4;
+const AWAY = 0.000227;
+const PACE = 0.0955;
+const PACE_HOURS = 200;
+const LEAN = 0.75;
 
 const W_ENS = 0.05;
 const W_BASE_V = 0.1;
@@ -106,66 +107,21 @@ function projectGross(d, u, h, B, a, v, fee, pr, sF, sC) {
   return gross;
 }
 
-
-const MARKET = 0.09, FAST_CALM = 0.00013, DISPERSION = 0.055;
-const VOL_EXP = 0.25, COST_REF = 0.0065, COST_HOUR = 1, COST_AWAY = -0.2, DEADBAND = 0.0026;
-const BETAS = [0.54, 1.49, 0.85, 1.14, 1.2, 0.86, 0.69, 1.23];
-const fade = (halfLife) => 1 - exp(-LN2 / halfLife);
-function createExtra() {
-  const lrFast = new Float64Array(M), lrSlow = new Float64Array(M), fastCalm = new Float64Array(M);
-  let prevClose = null, marketDrift = 0, started = false, dispMean = 0, dispVar = 0, dispersion = 0;
-  return {
-    fastCalm,
-    get marketDrift() { return marketDrift; },
-    get dispersion() { return dispersion; },
-    observe(bars) {
-      const close = bars.map((b) => log(b.c));
-      const width = bars.map((b) => {
-        const tall = log(b.h / b.l), body = log(b.c / b.o);
-        return log(max(0.0005, sqrt(max(1e-9, 0.5 * tall * tall - (2 * LN2 - 1) * body * body))));
-      });
-      const widthMean = width.reduce((s, x) => s + x, 0) / M;
-      let inside = 0, squares = 0;
-      for (let i = 0; i < M; i++) {
-        inside += BETAS[i] * (close[i] - log(bars[i].o));
-        squares += BETAS[i] * BETAS[i];
-        lrFast[i] += fade(3) * ((width[i] - widthMean) - lrFast[i]);
-        lrSlow[i] += fade(24) * ((width[i] - widthMean) - lrSlow[i]);
-        fastCalm[i] = -(lrFast[i] - lrSlow[i]);
-      }
-      const clipped = max(-0.03, min(0.03, inside / squares));
-      marketDrift = started ? marketDrift + fade(24) * (clipped - marketDrift) : clipped;
-      const moves = prevClose ? close.map((x, i) => x - prevClose[i]) : new Array(M).fill(0);
-      let top = 0;
-      for (let i = 0; i < M; i++) top += BETAS[i] * moves[i];
-      const market = top / squares, own = moves.map((x, i) => x - BETAS[i] * market);
-      const ownMean = own.reduce((s, x) => s + x, 0) / M;
-      const spread = sqrt(own.reduce((s, x) => s + (x - ownMean) ** 2, 0) / M);
-      if (!started) { dispMean = spread; dispVar = 1e-6; }
-      dispersion = (spread - dispMean) / sqrt(max(dispVar, 1e-12));
-      dispMean += fade(168) * (spread - dispMean);
-      dispVar += fade(168) * ((spread - dispMean) ** 2 - dispVar);
-      prevClose = close; started = true;
-    },
-  };
-}
-
 export function createJointStep() {
   const reconcile = createReconciliation();
-  const currents = createCurrents(), feat = createFeatState(), extra = createExtra();
+  const post = createPostReconcile();
+  const currents = createCurrents(), feat = createFeatState();
   const Q = new Float64Array(M * M), a = new Float64Array(M), book = new Float64Array(M), w = new Float64Array(M);
   const trade = new Float64Array(M), barsArr = new Array(M);
   const prevW = new Float64Array(M), h = new Float64Array(M), V = new Float64Array(M), D = new Float64Array(M);
   const u = new Float64Array(M), d = new Float64Array(M), fee = new Float64Array(M), pr = new Float64Array(M);
   const ra = new Float64Array(M), rv = new Float64Array(M);
-  let held = null, used = PACE_HOURS * PACE, hours = PACE_HOURS, rUsed = 0, rt = 0, prevOut = null;
+  let held = null, used = PACE_HOURS * PACE, hours = PACE_HOURS, rUsed = 0, rt = 0;
 
   function weigh(tide, own) {
-    const discount = 1 - DISPERSION * max(-2, min(3, extra.dispersion));
     for (let i = 0; i < M; i++) {
       const apart = 0.5 * (tide.own[i] + own.own[i]);
-      let ai = discount * (TIDE * tide.drift[i] + OWN * own.drift[i] + OWN_NEXT * own.nextDrift[i] + CURRENTS * currents.drift[i])
-        + MARKET * tide.betas[i] * extra.marketDrift + FAST_CALM * extra.fastCalm[i] + DEPARTURE * apart * book[i];
+      let ai = TIDE * tide.drift[i] + OWN * own.drift[i] + OWN_NEXT * own.nextDrift[i] + CURRENTS * currents.drift[i] + DEPARTURE * apart * book[i];
       const tb = tide.betas[i] * tide.market, ob = own.beta[i] * own.market, row = i * M;
       for (let j = 0; j < M; j++) {
         const market = tb * tide.betas[j] + ob * own.beta[j];
@@ -183,19 +139,14 @@ export function createJointStep() {
       w[i] = book[i] + LEAN * (held[i] - book[i]);
       gross += abs(w[i]);
     }
-    const scale = gross > 1 ? 1 / gross : 1, ans = new Array(M);
+    const out = {}, scale = gross > 1 ? 1 / gross : 1;
     for (let i = 0; i < M; i++) {
-      ans[i] = trunc(w[i] * scale * GRID) / GRID;
-      far += abs(ans[i] - book[i]);
+      const units = trunc(w[i] * scale * GRID);
+      far += abs(units / GRID - book[i]);
+      if (units !== 0) out[SYMBOLS[i]] = units / GRID;
     }
     used += far;
     hours++;
-    if (prevOut) for (let i = 0; i < M; i++) if (abs(ans[i] - prevOut[i]) < DEADBAND) ans[i] = prevOut[i];
-    let kept = 0;
-    for (let i = 0; i < M; i++) kept += abs(ans[i]);
-    const shrink = kept > 1 ? 1 / kept : 1, out = {};
-    prevOut = ans.map((x) => trunc(x * shrink * GRID) / GRID);
-    for (let i = 0; i < M; i++) if (prevOut[i] !== 0) out[SYMBOLS[i]] = prevOut[i];
     return out;
   }
 
@@ -255,23 +206,19 @@ export function createJointStep() {
     reconcile.observe(hour);
     for (let i = 0; i < M; i++) barsArr[i] = hour.bars[SYMBOLS[i]];
     currents.observe(barsArr);
-    extra.observe(barsArr);
+    post.observe(barsArr);
     const pred = feat.step(hour, tide, own, currents);
     if (!own) return answer;
     for (let i = 0; i < M; i++) { book[i] = answer[SYMBOLS[i]] || 0; trade[i] = costs[i] / HOLD; }
     weigh(tide, own);
     const from = held ?? book, pace = used / hours / PACE;
-    const volK = max(0.85, min(1.6, pow(tide.market / 5.59e-5, VOL_EXP)));
-    let logMean = 0;
-    for (let i = 0; i < M; i++) logMean += log(costs[i]) / M;
-    const meanCost = exp(logMean), awayBase = AWAY * pace * pace * volK * pow(meanCost / COST_REF, COST_HOUR);
-    const away = costs.map((c) => awayBase * pow(c / meanCost, COST_AWAY));
-    const next = settle(Float64Array.from(from), { Q, a, held: held ?? new Float64Array(M), trade, book }, away);
+    const next = settle(Float64Array.from(from), { Q, a, held: from, trade, book }, AWAY * pace * pace);
     let base = answer;
     if (next.every(Number.isFinite)) {
       held = next;
       base = move();
     }
-    return reconcile.decide(tide, own, currents, costs, refine(pred, base, tide, own, costs), pred);
+    const headRef = reconcile.decide(tide, own, currents, costs, refine(pred, base, tide, own, costs), pred);
+    return post.decide(tide, own, currents, costs, headRef, pred);
   };
 }
