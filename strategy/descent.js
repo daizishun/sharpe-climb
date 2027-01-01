@@ -53,7 +53,7 @@ function descend(w, problem, away, gross) {
     most = 0;
     for (let i = 0; i < M; i++) {
       const row = i * M, q = Q[row + i], wi = w[i];
-      const x = peak3(slope[i] + q * wi, q, held[i], trade[i], book[i], away, 0, gross);
+      const x = peak3(slope[i] + q * wi, q, held[i], trade[i], book[i], away[i] ?? away, 0, gross);
       const nx = x < -1 ? -1 : x > 1 ? 1 : x;
       const move = nx - wi;
       if (move === 0) continue;

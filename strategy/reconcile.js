@@ -10,11 +10,11 @@ const GRID = 1e6;
 const WINDOW = 504;
 const HORIZON = 13;
 const WHOLE = 135;
-const TRACKING = 102;
+const TRACKING = 50;
 const FACTOR = 0.65;
 const IMPACT = 95;
 const HEDGE = 0.09;
-const RATE = 0.00157;
+const RATE = 0.00105;
 const HISTORY = 60;
 const AIM = 0.091;
 // Guard rail for a single path. The rule limits the mean over all
