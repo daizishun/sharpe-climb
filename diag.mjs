@@ -3,7 +3,7 @@ import path from 'node:path';
 import { marketOfSample } from './tools/engine.mjs';
 import { createStrategy } from './strategy/index.js';
 import { createTide } from './strategy/tide.js';
-import { createOwnDrift } from './strategy/own-drift.js';
+import { createOwnDrifts } from './strategy/own-drift.js';
 import { createCurrents } from './strategy/currents.js';
 import { createFeatState } from './strategy/feat-state.js';
 import { SYMBOLS } from './strategy/universe.js';
@@ -23,7 +23,6 @@ function corr(x, y) {
 }
 
 function residCorr(x, y, z) {
-  // residualize both x and y on z (pooled)
   let sz = 0, szz = 0, sx = 0, sy = 0, sxz = 0, syz = 0, n = x.length;
   for (let i = 0; i < n; i++) {
     sz += z[i]; szz += z[i] * z[i]; sx += x[i]; sy += y[i]; sxz += x[i] * z[i]; syz += y[i] * z[i];
@@ -40,10 +39,7 @@ function residCorr(x, y, z) {
   return corr(rx, ry);
 }
 
-// Track residual correlation matrix across 8 symbols
 const pairXY = Array.from({ length: N }, () => new Float64Array(N));
-const pairN = { count: 0 };
-
 const sigNames = [
   'pred_mu', 'w_head', 'tide_drift', 'own_drift', 'curr_drift',
   'dep_240', 'dep_exp', 'dep_gap_cum', 'dep_step_cum', 'dep_o_minus_c',
@@ -52,9 +48,9 @@ const sigNames = [
 const perPath = Object.fromEntries(sigNames.map((k) => [k, { raw: [], rMu: [], rW: [] }]));
 let sampleBarKeys = null, sampleMeta = null;
 
-// Variance accuracy stats
 let varCount = 0, sumLogErr = 0, sumSqLogErr = 0, sumRealV = 0, sumPredV = 0;
 let mktCount = 0, sumMktReal = 0, sumMktPred = 0;
+const symRealV = new Float64Array(N), symPredV = new Float64Array(N);
 
 for (let p = 0; p < files.length; p++) {
   const raw = JSON.parse(fs.readFileSync(path.join(sampleDir, files[p]), 'utf8'));
@@ -66,14 +62,13 @@ for (let p = 0; p < files.length; p++) {
   }
   const strat = createStrategy();
   const tide = createTide();
-  const own = createOwnDrift();
+  const readOwnDrifts = createOwnDrifts();
   const currents = createCurrents();
   const feat = createFeatState();
 
   const xs = Object.fromEntries(sigNames.map((k) => [k, []]));
   const ys = [];
 
-  // causal trackers
   const ringD = new Float64Array(240 * N), sumD240 = new Float64Array(N), sumDExp = new Float64Array(N);
   const gapCum = new Float64Array(N), stepCum = new Float64Array(N), prevCDep = new Float64Array(N);
   const clv24 = new Float64Array(N), costEma = new Float64Array(N), volEma24 = new Float64Array(N), volEma168 = new Float64Array(N);
@@ -83,14 +78,13 @@ for (let p = 0; p < files.length; p++) {
   for (let t = 0; t < hours.length - 2; t++) {
     const h = hours[t];
     const isScored = t >= mkt.start;
-    const outW = strat.step(h) || {};
-    const tRead = tide.observe(h);
-    const oRead = own.observe(h, tRead);
+    const outW = strat.onBar(h) || {};
     for (let i = 0; i < N; i++) barsArr[i] = h.bars[SYMBOLS[i]];
+    tide.observe(barsArr);
+    const oRead = readOwnDrifts(h);
     currents.observe(barsArr);
-    const pred = feat.step(h, tRead, oRead, currents);
+    const pred = feat.step(h, tide, oRead, currents);
 
-    // update causal trackers
     const slot = t % 240, wLen = t < 240 ? t + 1 : 240;
     const gaps = new Float64Array(N);
     for (let i = 0; i < N; i++) {
@@ -122,7 +116,6 @@ for (let p = 0; p < files.length; p++) {
 
     if (!isScored || !oRead) continue;
 
-    // next-hour real open-to-open return: log(o[t+2] / o[t+1])
     const h1 = hours[t + 1], h2 = hours[t + 2];
     const rNext = new Float64Array(N);
     let rMean = 0;
@@ -131,7 +124,6 @@ for (let p = 0; p < files.length; p++) {
       rMean += rNext[i] / N;
     }
 
-    // market factor and idiosyncratic residuals of rNext
     let num = 0, den = 0;
     for (let i = 0; i < N; i++) { num += pred.beta[i] * rNext[i]; den += pred.beta[i] * pred.beta[i]; }
     const fm = num / Math.max(1e-9, den);
@@ -141,10 +133,10 @@ for (let p = 0; p < files.length; p++) {
       eNext[i] = rNext[i] - pred.beta[i] * fm;
       const rv = eNext[i] * eNext[i], pv = pred.varP[i];
       varCount++; sumRealV += rv; sumPredV += pv;
+      symRealV[i] += rv; symPredV[i] += pv;
       const le = Math.log(Math.max(1e-9, rv) / Math.max(1e-9, pv));
       sumLogErr += le; sumSqLogErr += le * le;
     }
-    pairN.count++;
     for (let i = 0; i < N; i++) {
       const zi = Math.max(-4, Math.min(4, eNext[i] / Math.sqrt(Math.max(1e-10, pred.varP[i]))));
       for (let j = i; j < N; j++) {
@@ -153,11 +145,10 @@ for (let p = 0; p < files.length; p++) {
       }
     }
 
-    // Cross-sectionally demean signals and record
     const rawVals = {
       pred_mu: Float64Array.from(pred.mu),
       w_head: Float64Array.from(SYMBOLS, (s) => outW[s] || 0),
-      tide_drift: Float64Array.from(tRead.drift),
+      tide_drift: Float64Array.from(tide.drift),
       own_drift: Float64Array.from(oRead.drift),
       curr_drift: Float64Array.from(currents.drift),
       dep_240: Float64Array.from({ length: N }, (_, i) => prevCDep[i] - sumD240[i] / wLen),
@@ -203,21 +194,24 @@ for (const k of sigNames) {
   };
 }
 
-// Residual pair correlations > 0.08
 const topPairs = [];
 for (let i = 0; i < N; i++) {
   for (let j = i + 1; j < N; j++) {
     const c = pairXY[i][j] / Math.sqrt(pairXY[i][i] * pairXY[j][j]);
-    if (Math.abs(c) > 0.06) topPairs.push({ pair: `${SYMBOLS[i]}-${SYMBOLS[j]}`, i, j, corr: +c.toFixed(4) });
+    topPairs.push({ pair: `${SYMBOLS[i]}-${SYMBOLS[j]}`, i, j, corr: +c.toFixed(4) });
   }
 }
 topPairs.sort((a, b) => Math.abs(b.corr) - Math.abs(a.corr));
+
+const symVarRatio = {};
+for (let i = 0; i < N; i++) symVarRatio[SYMBOLS[i]] = +(symRealV[i] / symPredV[i]).toFixed(3);
 
 console.log(JSON.stringify({
   sampleMeta,
   sampleBarKeys,
   varRatio: +(sumRealV / sumPredV).toFixed(4),
   mktVarRatio: +(sumMktReal / sumMktPred).toFixed(4),
-  topPairs,
+  symVarRatio,
+  topPairs: topPairs.slice(0, 12),
   icSummary,
 }, null, 2));
