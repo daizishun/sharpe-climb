@@ -1,5 +1,6 @@
 import { createCurrents } from './currents.js';
 import { createReconciliation } from './reconcile.js';
+import { createVolScale } from './vol-scale.js';
 import { settle } from './descent.js';
 import { createFeatState } from './feat-state.js';
 import { SYMBOLS } from './universe.js';
@@ -108,6 +109,7 @@ function projectGross(d, u, h, B, a, v, fee, pr, sF, sC) {
 
 export function createJointStep() {
   const reconcile = createReconciliation();
+  const volScale = createVolScale();
   const currents = createCurrents(), feat = createFeatState();
   const Q = new Float64Array(M * M), a = new Float64Array(M), book = new Float64Array(M), w = new Float64Array(M);
   const trade = new Float64Array(M), barsArr = new Array(M);
@@ -215,6 +217,7 @@ export function createJointStep() {
       held = next;
       base = move();
     }
-    return reconcile.decide(tide, own, currents, costs, refine(pred, base, tide, own, costs), pred);
+    const headRef = reconcile.decide(tide, own, currents, costs, refine(pred, base, tide, own, costs), pred);
+    return volScale.decide(tide, own, currents, costs, headRef, pred);
   };
 }
