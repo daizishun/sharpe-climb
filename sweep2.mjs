@@ -23,7 +23,6 @@ function estimateCost(symbol, bar) {
   return (fee + SLIPPAGE_BPS) / 10000 + impact;
 }
 
-// Same exact kink + coordinate descent + gross projection from joint-step.js
 function kink(s, v, m, b, c, p, g) {
   let x = m, y = 0, z = -b;
   if (x > y) { [x, y] = [y, x]; [c, p] = [p, c]; }
@@ -173,7 +172,6 @@ function evalRefineStyle(cfg) {
   for (let p = 0; p < markets.length; p++) {
     const mkt = markets[p];
     const { answers: headAns, pathTrace } = traces[p];
-    const offset = pathTrace.length - headAns.length;
     const candAns = new Array(headAns.length);
 
     const prevW = new Float64Array(M), h = new Float64Array(M), V = new Float64Array(M), D = new Float64Array(M);
@@ -183,59 +181,64 @@ function evalRefineStyle(cfg) {
 
     for (let t = 0; t < pathTrace.length; t++) {
       const tr = pathTrace[t];
-      let out = null;
-      if (tr) {
-        const Fv = 0.85 * tr.mktP * 0.92 + 0.15 * (0.55 * tr.ownMkt + 0.45 * tr.tideMkt);
-        const B = tr.beta;
-        let exH = 0;
-        for (let i = 0; i < M; i++) {
-          h[i] = tr.book[i];
-          exH += h[i] * B[i];
-          const b2 = B[i] * B[i];
-          const vPred = tr.varP[i] * V_JENSEN + 0.15 * Fv * b2;
-          V[i] = 0.9 * vPred + 0.1 * tr.ownOwn[i];
-          D[i] = (1 - W_ENS) * MU_MULT * tr.mu[i] + W_ENS * tr.baseEns[i] + 0.5 * (V[i] + Fv * b2);
-        }
-        const av = RISK + PULL, sF = av * Fv, link = 0.75 * tr.pairLink * sqrt(V[2] * V[5]), sC = av * link;
-        const price = P0 * exp(max(-3, min(3, (rUsed - PACE * rt) / SPAN)));
-        for (let i = 0; i < M; i++) {
-          u[i] = prevW[i] - h[i];
-          d[i] = u[i];
-          const kk = tr.costs[i] * pow(tr.costs[i] / 0.006, SLOPE);
-          let ca = kk / R_AWAY, cb = kk / R_BACK;
-          if (rt === 0) ca = cb = kk * BOOST;
-          else if (abs(u[i]) < 1e-7) cb = ca;
-          const shift = (u[i] < 0 ? -1 : 1) * (ca - cb) * 0.5;
-          fee[i] = (ca + cb) * 0.5;
-          const totV = V[i] + Fv * B[i] * B[i];
-          const grad = h[i] * V[i] + Fv * exH * B[i] + link * (i === 2 ? h[5] : i === 5 ? h[2] : 0);
-          ra[i] = D[i] - RISK * grad - shift + L2_TRADE * V[i] * u[i];
-          rv[i] = av * totV + L2_TRADE * V[i];
-          pr[i] = price * max(0.25, min(4, pow(sqrt(totV) / 0.0085, P_VOL)));
-        }
-        const gross = projectGross(d, u, h, B, ra, rv, fee, pr, sF, sC);
-        let dist = 0;
-        const gDiv = max(1, gross);
-        for (let i = 0; i < M; i++) {
-          d[i] = (h[i] + d[i]) / gDiv - h[i];
-          dist += abs(d[i]);
-        }
-        const reserve = RES_BASE + RES_DYN * exp(-(rt + 1) / RES_DECAY);
-        const room = min(CAP, max(0, (rt + 1) * PACE + reserve - rUsed));
-        const share = min(1, room / max(dist, 1e-10));
-        out = {};
-        for (let i = 0; i < M; i++) {
-          const units = trunc((h[i] + share * d[i]) * GRID);
-          const wi = units / GRID;
-          prevW[i] = wi;
-          rUsed += abs(wi - h[i]);
-          if (units !== 0) out[SYMBOLS[i]] = wi;
-        }
-        rt++;
+      if (!tr) {
+        candAns[t] = headAns[t];
+        continue;
       }
-      if (t >= offset) candAns[t - offset] = out ?? headAns[t - offset];
+      const Fv = 0.85 * tr.mktP * 0.92 + 0.15 * (0.55 * tr.ownMkt + 0.45 * tr.tideMkt);
+      const B = tr.beta;
+      let exH = 0;
+      for (let i = 0; i < M; i++) {
+        h[i] = tr.book[i];
+        exH += h[i] * B[i];
+        const b2 = B[i] * B[i];
+        const vPred = tr.varP[i] * V_JENSEN + 0.15 * Fv * b2;
+        V[i] = 0.9 * vPred + 0.1 * tr.ownOwn[i];
+        D[i] = (1 - W_ENS) * MU_MULT * tr.mu[i] + W_ENS * tr.baseEns[i] + 0.5 * (V[i] + Fv * b2);
+      }
+      const av = RISK + PULL, sF = av * Fv, link = 0.75 * tr.pairLink * sqrt(V[2] * V[5]), sC = av * link;
+      const price = P0 * exp(max(-3, min(3, (rUsed - PACE * rt) / SPAN)));
+      for (let i = 0; i < M; i++) {
+        u[i] = prevW[i] - h[i];
+        d[i] = u[i];
+        const kk = tr.costs[i] * pow(tr.costs[i] / 0.006, SLOPE);
+        let ca = kk / R_AWAY, cb = kk / R_BACK;
+        if (rt === 0) ca = cb = kk * BOOST;
+        else if (abs(u[i]) < 1e-7) cb = ca;
+        const shift = (u[i] < 0 ? -1 : 1) * (ca - cb) * 0.5;
+        fee[i] = (ca + cb) * 0.5;
+        const totV = V[i] + Fv * B[i] * B[i];
+        const grad = h[i] * V[i] + Fv * exH * B[i] + link * (i === 2 ? h[5] : i === 5 ? h[2] : 0);
+        ra[i] = D[i] - RISK * grad - shift + L2_TRADE * V[i] * u[i];
+        rv[i] = av * totV + L2_TRADE * V[i];
+        pr[i] = price * max(0.25, min(4, pow(sqrt(totV) / 0.0085, P_VOL)));
+      }
+      const gross = projectGross(d, u, h, B, ra, rv, fee, pr, sF, sC);
+      let dist = 0;
+      const gDiv = max(1, gross);
+      for (let i = 0; i < M; i++) {
+        d[i] = (h[i] + d[i]) / gDiv - h[i];
+        dist += abs(d[i]);
+      }
+      const reserve = RES_BASE + RES_DYN * exp(-(rt + 1) / RES_DECAY);
+      const room = min(CAP, max(0, (rt + 1) * PACE + reserve - rUsed));
+      const share = min(1, room / max(dist, 1e-10));
+      const out = {};
+      for (let i = 0; i < M; i++) {
+        const units = trunc((h[i] + share * d[i]) * GRID);
+        const wi = units / GRID;
+        prevW[i] = wi;
+        rUsed += abs(wi - h[i]);
+        if (units !== 0) out[SYMBOLS[i]] = wi;
+      }
+      rt++;
+      candAns[t] = out;
     }
-    candBooks.push(booksOf(mkt, candAns));
+    const books = booksOf(mkt, candAns);
+    if (p === 0 && !Number.isFinite(books[0]?.[0])) {
+      throw new Error('Bad book[0]: ' + JSON.stringify({ head0: headAns[0], cand0: candAns[0], len: candAns.length, book0: books[0] }));
+    }
+    candBooks.push(books);
   }
 
   const j = judgePaths(markets, headBooks, candBooks, { maxMove: 0.10 });
