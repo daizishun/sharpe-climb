@@ -264,7 +264,7 @@ function evalConfig(cfg, withPerPath = false) {
     }
     candBooks.push(booksOf(mkt, candAns));
     if (withPerPath) {
-      const jp = judgePaths([mkt], [headBooks[p]], [candBooks[p]], { maxMove: 0.10 });
+      const jp = judgePaths([mkt, mkt], [headBooks[p], headBooks[p]], [candBooks[p], candBooks[p]], { maxMove: 0.10 });
       pathMeta.push({
         p,
         half: p % 2 === 0 ? 'E' : 'O',
