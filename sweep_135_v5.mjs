@@ -141,15 +141,12 @@ function evalConfig(cfg) {
     STEP = 0.50,
     PACE_K = 1.8,
     HIST = 80,
-    // Structural levers:
-    SMOOTH_MU = 0.0,     // 0..0.7 EMA smoothing on muBlend
-    SMOOTH_HOLD = 0.0,   // 0..0.6 blend pHeld toward previous out
-    LOW_COST_P = 0.0,    // >0: lower distance price when mean cost is below median
-    STEP_SCALE = 1.0,    // scale share of (target - pBook)
-    ANCHOR_MODE = 'book',// 'book' | 'prev' | 'blend'
-    RES_ALPHA = 0.0,     // >0: add residual (mu - ens) boost
-    GROSS_TARG = 1.0,    // target gross cap for pHeld
-    PAIR_PAIR = 0.75,
+    SMOOTH_MU = 0.0,
+    SMOOTH_HOLD = 0.0,
+    LOW_COST_P = 0.0,
+    STEP_SCALE = 1.0,
+    RES_ALPHA = 0.0,
+    GROSS_TARG = 1.0,
   } = cfg;
 
   const candBooks = [];
@@ -205,7 +202,7 @@ function evalConfig(cfg) {
         if (abs(pBook[i]) > 0.02 && sign(pBook[i]) * zMu < 0) conflict += abs(pBook[i]) * min(3, abs(zMu));
       }
 
-      const pairCov = PAIR_PAIR * tr.pairLink * sqrt(pNoise[2] * pNoise[5]);
+      const pairCov = 0.75 * tr.pairLink * sqrt(pNoise[2] * pNoise[5]);
       for (let i = 0; i < N; i++) {
         const row = i * N;
         for (let j = 0; j < N; j++) {
@@ -246,9 +243,15 @@ function evalConfig(cfg) {
       const target = grossOf(wNext) <= 1 ? wNext : pBook;
       const far = distance(target, pBook), use = min(limit, far), share = (far > 0 ? use / far : 0) * STEP_SCALE;
       const out = new Array(N);
+      let gOut = 0;
       for (let i = 0; i < N; i++) {
         const nextH = pBook[i] + share * (target[i] - pBook[i]);
         pHeld[i] = SMOOTH_HOLD * pHeld[i] + (1 - SMOOTH_HOLD) * nextH;
+        gOut += abs(pHeld[i]);
+      }
+      const gScale = gOut > 0.99999 ? 0.99999 / gOut : 1;
+      for (let i = 0; i < N; i++) {
+        pHeld[i] *= gScale;
         out[i] = trunc(pHeld[i] * GRID);
       }
       spent += use; hours++;
