@@ -28,7 +28,7 @@ function estimateCost(symbol, bar) {
 const t0 = Date.now();
 const cached = [];
 const headBooks = [];
-let firstOwnBar = -1;
+let firstOwnBar = -1, scoredLen = 0, totalBars = 0;
 
 for (let p = 0; p < markets.length; p++) {
   const mkt = markets[p];
@@ -64,17 +64,14 @@ for (let p = 0; p < markets.length; p++) {
         mktP: pred.mktP,
         beta: Float64Array.from(pred.beta),
         pairLink: pred.pairLink,
-        tideOwn: Float64Array.from(tide.own),
-        tideMkt: tide.market,
-        ownOwn: Float64Array.from(oRead.own),
-        ownMkt: oRead.market,
       } : { hasOwn: false, headAns: outW });
       barIdx++;
       return outW;
     },
   }), mkt);
 
-  cached.push(steps);
+  if (p === 0) { scoredLen = headAns.length; totalBars = steps.length; }
+  cached.push({ steps, headLen: headAns.length });
   headBooks.push(booksOf(mkt, headAns));
 }
 const cacheSec = ((Date.now() - t0) / 1000).toFixed(1);
@@ -85,8 +82,8 @@ function runConfig(cfg) {
   const candBooks = new Array(markets.length);
 
   for (let p = 0; p < markets.length; p++) {
-    const steps = cached[p];
-    const answers = new Array(steps.length);
+    const { steps, headLen } = cached[p];
+    const allAns = new Array(steps.length);
     const held = new Float64Array(N), trade = new Float64Array(N), noise = new Float64Array(N);
     const a = new Float64Array(N), Q = new Float64Array(N * N), w = new Float64Array(N);
     let hours = 0, spent = 0;
@@ -94,7 +91,7 @@ function runConfig(cfg) {
     for (let t = 0; t < steps.length; t++) {
       const s = steps[t];
       if (!s.hasOwn) {
-        answers[t] = s.headAns;
+        allAns[t] = s.headAns;
         continue;
       }
       const { book, costs, mu, varP, mktP, beta, pairLink } = s;
@@ -146,9 +143,10 @@ function runConfig(cfg) {
       }
       spent += distance(held, book);
       hours++;
-      answers[t] = out;
+      allAns[t] = out;
     }
-    candBooks[p] = booksOf(markets[p], answers);
+    const scoredAns = allAns.slice(steps.length - headLen);
+    candBooks[p] = booksOf(markets[p], scoredAns);
   }
 
   const all = judgePaths(markets, headBooks, candBooks, { maxMove: 0.1 });
@@ -184,4 +182,4 @@ const configs = [
 ];
 
 const results = configs.map(runConfig);
-console.log(JSON.stringify({ cacheSec, firstOwnBar, totalSec: ((Date.now() - t0) / 1000).toFixed(1), results }, null, 2));
+console.log(JSON.stringify({ cacheSec, firstOwnBar, scoredLen, totalBars, totalSec: ((Date.now() - t0) / 1000).toFixed(1), results }, null, 2));
