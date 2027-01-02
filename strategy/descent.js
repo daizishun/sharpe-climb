@@ -42,8 +42,9 @@ function peak3(a, q, k1, c1, k2, c2, k3, c3) {
   return pull <= q3 ? k3 : pull / q;
 }
 
-function descend(w, problem, away, gross) {
+function descend(w, problem, away, gross, more = 0) {
   const { Q, a, held, trade, book } = problem;
+  const isVec = typeof away !== 'number';
   const w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3], w4 = w[4], w5 = w[5], w6 = w[6], w7 = w[7];
   for (let i = 0; i < M; i++) {
     const r = i * M;
@@ -53,7 +54,8 @@ function descend(w, problem, away, gross) {
     most = 0;
     for (let i = 0; i < M; i++) {
       const row = i * M, q = Q[row + i], wi = w[i];
-      const x = peak3(slope[i] + q * wi, q, held[i], trade[i], book[i], away, 0, gross);
+      const pen = isVec ? away[i] + more : away;
+      const x = peak3(slope[i] + q * wi, q, held[i], trade[i], book[i], pen, 0, gross);
       const nx = x < -1 ? -1 : x > 1 ? 1 : x;
       const move = nx - wi;
       if (move === 0) continue;
@@ -90,3 +92,5 @@ export function cheapest(w, place, fits) {
 const withinOne = (w) => grossOf(w) <= 1;
 
 export const settle = (w, problem, away) => cheapest(w, (gross) => descend(w, problem, away, gross), withinOne);
+
+export const settleVec = (w, problem, awayVec, more) => cheapest(w, (gross) => descend(w, problem, awayVec, gross, more), withinOne);
