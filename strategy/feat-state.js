@@ -233,7 +233,7 @@ export function createFeatState() {
     return { gMag, pSumMean, sCurrMean, sAggMean };
   }
 
-  const outObj = { mu: b.muOut, varP: b.varOut, mktP: 0, beta: b.beta, pairLink: 0.45 };
+  const outObj = { mu: b.muOut, varP: b.varOut, mktP: 0, beta: b.beta, pairLink: 0.45, _diag: null };
 
   function step(hour, tide, own, currents) {
     const { anyFilled, depSqMean, dvSelf } = readBars(hour);
@@ -285,6 +285,13 @@ export function createFeatState() {
       };
       for (let i = 0; i < M; i++) scoreSymbol(i, ctx, b);
       outObj.pairLink = obs.pairLink;
+      outObj._diag = {
+        stress, fmEma, gMag, phaseTrend, barDiff, vf,
+        pAmp: obs.pAmp, pDep: obs.pDep, pHid: obs.pHid, pVol: obs.pVol,
+        slow120: obs.slow120, slow300: obs.slow300, pVarM: obs.pVarM,
+        clv18: o.Clv18, clv48: o.Clv48, calm14: o.Calm14, shock15: o.Shock15,
+        baseSd: b.baseSd,
+      };
     }
     b.prevC.set(b.lc); b.prevCDep.set(b.cDep); b.prevTideOwn.set(tide.own); prevFilled = anyFilled; k++;
     return outObj;
